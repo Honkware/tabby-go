@@ -1,0 +1,17 @@
+# Binaries and build outputs
+/tabby-go
+*.exe
+*.out
+*.test
+
+# Local configs and tokens
+config.yml
+api_tokens.yml
+models/
+loras/
+
+# OS and editor artifacts
+.DS_Store
+.idea/
+.vscode/
+*.swp
