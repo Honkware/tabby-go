@@ -1,0 +1,59 @@
+# TabbyAPI-compatible configuration for tabby-go.
+# Unknown keys fail loudly at startup with migration hints.
+
+network:
+  host: 127.0.0.1
+  port: 5000
+  disable_auth: false
+  cors: true
+  # api_servers: ["OpenAI", "Anthropic"]
+
+logging:
+  log_requests: false
+  log_prompt: false
+  log_generation_params: false
+
+model:
+  model_dir: models
+  # model_name: turboderp/Qwen3-8B-exl3
+  max_seq_len: 32768
+  cache_mode: FP16
+  # gpu_split_auto: true
+  # gpu_split: [24.0, 24.0]
+  tensor_parallel: false
+  # max_batch_size: 8
+  # max_chunk_size: 2048
+  # fast_lane_fraction: 0.20
+  # replicas: 1
+  # devices: [0]
+  # cpu_moe_bytes: 0
+  # qsa_enabled: false
+  # qsa_hot_tokens: 8192
+  # swa_full: false
+  # warmup: false
+  # enable_thinking: true
+  # canonicalize_tools: true
+  # speculative_mode: none
+  # extra_load: {}
+  # extra_cache: {}
+  # extra_generator: {}
+
+lora:
+  lora_dir: loras
+  # loras:
+  #   - name: my-adapter
+  #     scaling: 1.0
+
+draft_model:
+  draft_model_dir: models
+  # draft_model_name: ""
+
+developer:
+  # python: /path/to/venv/bin/python
+  # worker_path: /path/to/custom_exl3_worker.py
+  clean_kernel_cache: false
+  idle_unload_secs: 0
+
+loop_guard:
+  enabled: true
+  recover_thinking: true
