@@ -1,0 +1,27 @@
+<div align="center">
+
+<h1>tabby-go</h1>
+
+<p>Drop-in TabbyAPI HTTP server for ExLlamaV3 in Go.</p>
+
+<p>
+  <a href="go.mod"><img src="https://img.shields.io/badge/go-1.23+-00ADD8.svg" alt="Go 1.23+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+</p>
+
+<p>
+  <a href="#about">About</a> |
+  <a href="#getting-started">Getting Started</a> |
+  <a href="#tests">Tests</a>
+</p>
+
+</div>
+
+## About
+
+tabby-go moves HTTP handling, SSE streaming, chat template rendering, and admission scheduling out of Python so the ExLlamaV3 worker stays dedicated to GPU batch execution.
+
+- Cuts high-concurrency TTFT and scheduling overhead by offloading HTTP/SSE framing, [hfjinja](https://github.com/Honkware/hfjinja) prompt rendering, 7-family incremental tool/thinking parsing, and `O(W)` loop detection into Go, streaming token deltas over buffered Unix sockets with compact binary frames.
+- Eliminates idle decode stalls under load via zero-cooldown prefill admission (`prefill_cooldown: 0` with configurable `shared_chunk_size`), FIFO wait queues with a bounded-aging fast lane for short requests, KV headroom tracking, immediate client-disconnect cancellation, and `--replicas` prefix-sticky data parallelism.
+- Drop-in compatible with existing `config.yml` and `api_tokens.yml` files, serving OpenAI (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic (`/v1/messages`), TabbyAPI admin/model/LoRA/token routes, and Prometheus `/metrics`.
+
