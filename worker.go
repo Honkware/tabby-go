@@ -834,13 +834,21 @@ func (p *WorkerPool) Enqueue(replicaIdx int, req EnqueueRequest) (*JobStream, er
 	ch := w.subscribe(req.ID)
 	w.activeJobs.Add(1)
 
+	stop := req.Stop
+	if stop == nil {
+		stop = []string{}
+	}
+	sampling := req.Sampling
+	if sampling == nil {
+		sampling = map[string]any{}
+	}
 	payload := map[string]any{
 		"op":           "enqueue",
 		"id":           req.ID,
 		"prompt":       req.Prompt,
 		"max_tokens":   req.MaxTokens,
-		"sampling":     req.Sampling,
-		"stop":         req.Stop,
+		"sampling":     sampling,
+		"stop":         stop,
 		"logprobs":     req.Logprobs,
 		"top_logprobs": req.TopLogprobs,
 	}

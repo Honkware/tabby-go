@@ -459,11 +459,11 @@ class Exl3WorkerRuntime:
         try:
             from exllamav3 import ComboSampler, Job
 
-            images = cmd.get("images", [])
+            images = cmd.get("images") or []
             pil_images = [decode_image(img) for img in images] if images else []
 
-            samp_raw = dict(cmd.get("sampling", {}))
-            extra = samp_raw.pop("extra", {})
+            samp_raw = dict(cmd.get("sampling") or {})
+            extra = samp_raw.pop("extra", None) or {}
             samp_kwargs: dict[str, Any] = {
                 "temperature": float(samp_raw.get("temperature", 0.7)),
                 "top_p": float(samp_raw.get("top_p", 0.95)),
@@ -507,15 +507,15 @@ class Exl3WorkerRuntime:
                 )
                 return
 
-            stop_conditions: list[Any] = list(cmd.get("stop", []))
+            stop_conditions: list[Any] = list(cmd.get("stop") or [])
             if not samp_raw.get("ban_eos_token"):
                 stop_conditions.extend(self.eos_token_ids)
 
             want_logprobs = bool(cmd.get("logprobs"))
-            top_lp_n = max(1, int(cmd.get("top_logprobs", 0))) if want_logprobs else 0
+            top_lp_n = max(1, int(cmd.get("top_logprobs") or 0)) if want_logprobs else 0
             job_kwargs: dict[str, Any] = {
                 "input_ids": input_ids,
-                "max_new_tokens": int(cmd.get("max_tokens", 1024)),
+                "max_new_tokens": int(cmd.get("max_tokens") or 1024),
                 "sampler": sampler,
                 "stop_conditions": stop_conditions or None,
                 "filters": filters or None,
