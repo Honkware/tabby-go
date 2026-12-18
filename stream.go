@@ -227,6 +227,11 @@ var textHoldbackPatterns = []string{
 }
 
 func (p *ToolStreamParser) stepText(events *[]StreamEvent) bool {
+	if strings.IndexByte(p.buf, '<') < 0 && strings.IndexByte(p.buf, '[') < 0 {
+		*events = append(*events, StreamEvent{Kind: EvTextDelta, Text: p.buf})
+		p.buf = ""
+		return false
+	}
 	bestIdx := -1
 	bestLen := 0
 	nextMode := modeText
@@ -306,6 +311,11 @@ func (p *ToolStreamParser) stepText(events *[]StreamEvent) bool {
 }
 
 func (p *ToolStreamParser) stepThink(events *[]StreamEvent) bool {
+	if strings.IndexByte(p.buf, '<') < 0 && (p.thinkCloseTag == "" || p.thinkCloseTag[0] == '<') {
+		*events = append(*events, StreamEvent{Kind: EvReasoningDelta, Text: p.buf})
+		p.buf = ""
+		return false
+	}
 	bestIdx := -1
 	bestLen := 0
 	for _, pat := range []string{p.thinkCloseTag, "</think>", "</thought>", "<|/thought|>", "<channel|>"} {
