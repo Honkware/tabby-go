@@ -406,6 +406,10 @@ func (p *WorkerPool) LoadModel(ctx context.Context, opts LoadOptions) (*LoadedMo
 	}
 	if modelDisplay == "" {
 		modelDisplay = firstReady.ModelID
+	} else if info, statErr := os.Stat(modelDisplay); statErr == nil && info.IsDir() {
+		if abs, absErr := filepath.Abs(modelDisplay); absErr == nil && abs == modelDir {
+			modelDisplay = filepath.Base(modelDir)
+		}
 	}
 
 	var activeLoRA *ActiveLoRA
