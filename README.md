@@ -22,6 +22,43 @@
 tabby-go moves HTTP handling, SSE streaming, chat template rendering, and admission scheduling out of Python so the ExLlamaV3 worker stays dedicated to GPU batch execution.
 
 - Cuts high-concurrency TTFT and scheduling overhead by offloading HTTP/SSE framing, [hfjinja](https://github.com/Honkware/hfjinja) prompt rendering, 7-family incremental tool/thinking parsing, and `O(W)` loop detection into Go, streaming token deltas over buffered Unix sockets with compact binary frames.
-- Eliminates idle decode stalls under load via zero-cooldown prefill admission (`prefill_cooldown: 0` with configurable `shared_chunk_size`), FIFO wait queues with a bounded-aging fast lane for short requests, KV headroom tracking, immediate client-disconnect cancellation, and `--replicas` prefix-sticky data parallelism.
+- Schedules requests through FIFO wait queues with a bounded-aging fast lane for short requests, KV headroom tracking, immediate client-disconnect cancellation, and `--replicas` prefix-sticky data parallelism.
 - Drop-in compatible with existing `config.yml` and `api_tokens.yml` files, serving OpenAI (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/models`), Anthropic (`/v1/messages`), TabbyAPI admin/model/LoRA/token routes, and Prometheus `/metrics`.
 
+## Getting Started
+
+Install or build from source with Go 1.23+:
+
+```sh
+go install github.com/Honkware/tabby-go/cmd/tabby-go@latest
+```
+
+```sh
+git clone https://github.com/Honkware/tabby-go
+cd tabby-go
+go build -o tabby-go ./cmd/tabby-go
+```
+
+Launch with a model path and your ExLlamaV3 Python environment:
+
+```sh
+./tabby-go --python /path/to/venv/bin/python --model /path/to/model-exl3 --max-seq-len 32768 --max-batch-size 64
+```
+
+Or pass an existing TabbyAPI YAML config ([config.example.yml](config.example.yml)):
+
+```sh
+cp config.example.yml config.yml
+./tabby-go --config config.yml --tokens api_tokens.yml
+```
+
+## Tests
+
+```sh
+go vet ./...
+go test -count=1 -race ./...
+```
+
+## License
+
+MIT.
