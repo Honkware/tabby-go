@@ -124,3 +124,83 @@ func TestResolveModelDirAndWorkerPlan(t *testing.T) {
 		t.Fatalf("expected shared_chunk_size=1024 and prefill_cooldown=2, got %+v", p2)
 	}
 }
+
+func TestEffectivePythonDiscoveryAndHomeExpansion(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	workDir := filepath.Join(tmp, "work")
+	homeModel := filepath.Join(fakeHome, "models", "demo-exl3")
+	for _, d := range []string{fakeHome, workDir, homeModel} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if chErr := os.Chdir(origWD); chErr != nil {
+			t.Logf("restore cwd: %v", chErr)
+		}
+	})
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", fakeHome)
+
+	cfg := DefaultConfig()
+	cfg.Developer.Python = "~/custom-venv/bin/python"
+	if got := cfg.EffectivePython(); got != filepath.Join(fakeHome, "custom-venv", "bin", "python") {
+		t.Fatalf("expected tilde-expanded python path, got %q", got)
+	}
+
+	resolvedModel, err := cfg.ResolveModelDir("~/models/demo-exl3")
+	if err != nil {
+		t.Fatalf("ResolveModelDir tilde: %v", err)
+	}
+	resolvedEval, err := filepath.EvalSymlinks(resolvedModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedEval, err := filepath.EvalSymlinks(homeModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedEval != expectedEval {
+		t.Fatalf("ResolveModelDir got %q, want %q", resolvedEval, expectedEval)
+	}
+
+	// Empty Developer.Python picks the first candidate with exllamav3 available.
+	venvA := filepath.Join(tmp, "venv-no-exl3")
+	venvB := filepath.Join(workDir, ".venv")
+	for _, root := range []string{venvA, venvB} {
+		if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pyA := filepath.Join(venvA, "bin", "python")
+	pyB := filepath.Join(venvB, "bin", "python")
+	if err := os.WriteFile(pyA, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pyB, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Developer.Python = ""
+	cfg.Developer.WorkerPath = ""
+	t.Setenv("VIRTUAL_ENV", venvA)
+	t.Setenv("CONDA_PREFIX", "")
+
+	if got := cfg.EffectivePython(); got != filepath.Join(".venv", "bin", "python") {
+		t.Fatalf("expected auto-discovered ./.venv python with exllamav3, got %q", got)
+	}
+
+	// With custom WorkerPath, skip exllamav3 import probing and prefer VIRTUAL_ENV.
+	cfg.Developer.WorkerPath = filepath.Join(workDir, "custom_worker.py")
+	if got := cfg.EffectivePython(); got != pyA {
+		t.Fatalf("expected VIRTUAL_ENV fallback %q, got %q", pyA, got)
+	}
+}

@@ -2,12 +2,15 @@ package tabby
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -358,12 +361,95 @@ func parseCacheMode(mode string) (int, int, error) {
 	}
 }
 
-// EffectivePython resolves the Python executable used to spawn workers.
+func expandHome(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return trimmed
+	}
+	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return path
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func pythonHasExLlamaV3(pyBin string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pyBin, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('exllamav3') else 1)")
+	return cmd.Run() == nil
+}
+
+// EffectivePython resolves the Python executable used to spawn workers, checking
+// explicit config/env overrides first, then active virtual environments and PATH.
 func (c *Config) EffectivePython() string {
 	if c.Developer.Python != "" {
-		return c.Developer.Python
+		return expandHome(c.Developer.Python)
 	}
-	return "python3"
+
+	var candidates []string
+	seen := make(map[string]struct{}, 12)
+	addCandidate := func(p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, exists := seen[clean]; exists {
+			return
+		}
+		if isExecutableFile(clean) {
+			seen[clean] = struct{}{}
+			candidates = append(candidates, clean)
+		}
+	}
+	addEnvRoot := func(root string) {
+		if root == "" {
+			return
+		}
+		for _, rel := range []string{
+			filepath.Join("bin", "python"),
+			filepath.Join("bin", "python3"),
+			filepath.Join("Scripts", "python.exe"),
+			"python.exe",
+		} {
+			addCandidate(filepath.Join(root, rel))
+		}
+	}
+
+	addEnvRoot(expandHome(os.Getenv("VIRTUAL_ENV")))
+	addEnvRoot(expandHome(os.Getenv("CONDA_PREFIX")))
+	for _, localVenv := range []string{".venv", "venv"} {
+		addEnvRoot(localVenv)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		addCandidate(filepath.Join(home, ".local", "share", "tabby-go", "venv", "bin", "python"))
+	}
+	for _, cmdName := range []string{"python3", "python"} {
+		if found, err := exec.LookPath(cmdName); err == nil {
+			addCandidate(found)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return "python3"
+	}
+	if c.Developer.WorkerPath == "" {
+		for _, cand := range candidates {
+			if pythonHasExLlamaV3(cand) {
+				return cand
+			}
+		}
+	}
+	return candidates[0]
 }
 
 // ReplicaDevices assigns visible CUDA devices per replica index. When Devices
@@ -390,14 +476,16 @@ func (c *Config) ResolveModelDir(nameOrPath string) (string, error) {
 	if strings.TrimSpace(nameOrPath) == "" {
 		return "", errors.New("empty model name or path")
 	}
-	if info, err := os.Stat(nameOrPath); err == nil && info.IsDir() {
-		return filepath.Abs(nameOrPath)
+	expandedInput := expandHome(nameOrPath)
+	if info, err := os.Stat(expandedInput); err == nil && info.IsDir() {
+		return filepath.Abs(expandedInput)
 	}
 
+	baseDir := expandHome(c.Model.ModelDir)
 	candidates := []string{
-		filepath.Join(c.Model.ModelDir, nameOrPath),
-		filepath.Join(c.Model.ModelDir, strings.ReplaceAll(nameOrPath, "/", "--")),
-		filepath.Join(c.Model.ModelDir, strings.ReplaceAll(nameOrPath, "/", "_")),
+		filepath.Join(baseDir, nameOrPath),
+		filepath.Join(baseDir, strings.ReplaceAll(nameOrPath, "/", "--")),
+		filepath.Join(baseDir, strings.ReplaceAll(nameOrPath, "/", "_")),
 	}
 	for _, cand := range candidates {
 		if info, err := os.Stat(cand); err == nil && info.IsDir() {
@@ -408,7 +496,7 @@ func (c *Config) ResolveModelDir(nameOrPath string) (string, error) {
 	if snapDir := findHFCacheSnapshot(nameOrPath); snapDir != "" {
 		return snapDir, nil
 	}
-	return "", fmt.Errorf("model %q not found as directory or inside model_dir %q", nameOrPath, c.Model.ModelDir)
+	return "", fmt.Errorf("model %q not found as directory or inside model_dir %q", nameOrPath, baseDir)
 }
 
 func findHFCacheSnapshot(repoID string) string {
@@ -437,14 +525,16 @@ func (c *Config) ResolveLoRAPath(nameOrPath string) (string, error) {
 	if strings.TrimSpace(nameOrPath) == "" {
 		return "", errors.New("empty lora path")
 	}
-	if info, err := os.Stat(nameOrPath); err == nil && info.IsDir() {
-		return filepath.Abs(nameOrPath)
+	expandedInput := expandHome(nameOrPath)
+	if info, err := os.Stat(expandedInput); err == nil && info.IsDir() {
+		return filepath.Abs(expandedInput)
 	}
-	cand := filepath.Join(c.LoRA.LoRADir, nameOrPath)
+	baseDir := expandHome(c.LoRA.LoRADir)
+	cand := filepath.Join(baseDir, nameOrPath)
 	if info, err := os.Stat(cand); err == nil && info.IsDir() {
 		return filepath.Abs(cand)
 	}
-	return "", fmt.Errorf("lora %q not found in %q", nameOrPath, c.LoRA.LoRADir)
+	return "", fmt.Errorf("lora %q not found in %q", nameOrPath, baseDir)
 }
 
 // WorkerPlan builds the JSON plan object consumed by workers/exl3_worker.py.

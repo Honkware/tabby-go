@@ -211,7 +211,7 @@ type WorkerPool struct {
 
 // NewWorkerPool prepares an empty pool ready to load a model on demand or on boot.
 func NewWorkerPool(cfg Config) (*WorkerPool, error) {
-	scriptPath := cfg.Developer.WorkerPath
+	scriptPath := expandHome(cfg.Developer.WorkerPath)
 	tempScript := false
 	if scriptPath == "" {
 		f, err := os.CreateTemp("", "tabby-go-worker-*.py")
@@ -479,7 +479,8 @@ func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir 
 	if p.cfg.Developer.CleanKernelCache {
 		args = append(args, "--clean-kernel-cache")
 	}
-	cmd := exec.Command(p.cfg.EffectivePython(), args...)
+	pyBin := p.cfg.EffectivePython()
+	cmd := exec.Command(pyBin, args...)
 	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
 	if devs := p.cfg.ReplicaDevices(replicaIdx); len(devs) > 0 && !p.cfg.Model.TensorParallel && len(p.cfg.Model.GPUSplit) == 0 {
 		parts := make([]string, len(devs))
@@ -574,6 +575,9 @@ func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir 
 		}
 		if ev.Ev == "error" {
 			wc.close()
+			if strings.Contains(ev.Message, "No module named 'exllamav3'") {
+				return nil, WorkerEvent{}, fmt.Errorf("exllamav3 not found in %q (pass --python /path/to/venv/bin/python, set TABBY_PYTHON, or activate your ExLlamaV3 venv)", pyBin)
+			}
 			return nil, WorkerEvent{}, fmt.Errorf("worker load error (%s): %s", ev.Code, ev.Message)
 		}
 		return wc, ev, nil
