@@ -21,10 +21,12 @@ import sys
 import threading
 import time
 import traceback
+import zlib
 from pathlib import Path
 from typing import Any
 
 MAX_FRAME_BYTES = 32 * 1024 * 1024
+BINARY_DELTA_TAG = 0x01
 _LOGGED_DROPPED_KWARGS: set[tuple[str, tuple[str, ...]]] = set()
 _DROPPED_LOG_LOCK = threading.Lock()
 
@@ -57,6 +59,24 @@ def encode_frame(obj: dict[str, Any]) -> bytes:
     if len(raw) > MAX_FRAME_BYTES:
         raise ValueError(f"outgoing frame {len(raw)} exceeds {MAX_FRAME_BYTES}")
     return struct.pack(">I", len(raw)) + raw
+
+
+def encode_delta_batch(items: list[tuple[str, int, str]]) -> bytes:
+    parts: list[bytes | bytearray] = [bytearray(7)]
+    payload_len = 3  # 1-byte BINARY_DELTA_TAG + 2-byte count
+    for req_id, token_id, text in items:
+        id_b = req_id.encode("utf-8")
+        txt_b = text.encode("utf-8")
+        clamped_tid = token_id if -2147483648 <= token_id <= 2147483647 else -1
+        hdr = struct.pack(">HiI", len(id_b), clamped_tid, len(txt_b))
+        parts.append(hdr)
+        parts.append(id_b)
+        parts.append(txt_b)
+        payload_len += len(hdr) + len(id_b) + len(txt_b)
+    if payload_len > MAX_FRAME_BYTES:
+        raise ValueError(f"outgoing binary frame {payload_len} exceeds {MAX_FRAME_BYTES}")
+    struct.pack_into(">IBH", parts[0], 0, payload_len, BINARY_DELTA_TAG, len(items))
+    return b"".join(parts)
 
 
 @functools.lru_cache(maxsize=64)
@@ -189,9 +209,10 @@ class Exl3WorkerRuntime:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.pending_prep: set[str] = set()
         self.prep_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=2,
+            max_workers=4,
             thread_name_prefix="exl3-prep",
         )
+        self._enqueue_seq = 0
         self.max_chunk_size = 2048
         self.spec_mode = "none"
         self.qsa_stats = {"lookups": 0, "misses": 0, "fills_failed": 0}
@@ -525,10 +546,16 @@ class Exl3WorkerRuntime:
                 "return_probs": want_logprobs,
                 "return_top_tokens": top_lp_n,
             }
+            max_tok = int(cmd.get("max_tokens") or 1024)
+            prompt_str = cmd.get("prompt") or ""
+            p_hash = zlib.crc32(prompt_str[:256].encode("utf-8", "ignore"))
             if pil_images:
                 self.ready_jobs_q.put(
                     {
                         "id": req_id,
+                        "seq": int(cmd.get("_seq", 0)),
+                        "max_tokens": max_tok,
+                        "prefix_hash": p_hash,
                         "pil_images": pil_images,
                         "job_kwargs": job_kwargs,
                         "prompt_tokens": prompt_tokens,
@@ -539,6 +566,9 @@ class Exl3WorkerRuntime:
                 self.ready_jobs_q.put(
                     {
                         "id": req_id,
+                        "seq": int(cmd.get("_seq", 0)),
+                        "max_tokens": max_tok,
+                        "prefix_hash": p_hash,
                         "job": job,
                         "prompt_tokens": prompt_tokens,
                     }
@@ -567,14 +597,26 @@ class Exl3WorkerRuntime:
             self.emit({"ev": "error", "id": req_id, "code": "vision_unsupported", "message": "loaded model has no vision projector"})
             return
         self.pending_prep.add(req_id)
+        self._enqueue_seq += 1
+        cmd["_seq"] = self._enqueue_seq
         self.prep_executor.submit(self._prepare_job, cmd)
 
     def drain_ready_jobs(self) -> None:
+        drained: list[dict[str, Any]] = []
         while True:
             try:
-                item = self.ready_jobs_q.get_nowait()
+                drained.append(self.ready_jobs_q.get_nowait())
             except queue.Empty:
                 break
+        if len(drained) > 1:
+            drained.sort(
+                key=lambda it: (
+                    -1 if "error" in it else (0 if it.get("max_tokens", 1024) <= 64 else 1),
+                    it.get("prefix_hash", 0),
+                    it.get("seq", 0),
+                )
+            )
+        for item in drained:
             req_id = item["id"]
             if req_id not in self.pending_prep:
                 continue
@@ -627,6 +669,7 @@ class Exl3WorkerRuntime:
         if self.generator is None or self.generator.num_remaining_jobs() == 0:
             return
         results = self.generator.iterate()
+        fast_deltas: list[tuple[str, int, str]] = []
         batch: list[dict[str, Any]] = []
         for r in results:
             req_id = r.get("identifier")
@@ -678,16 +721,19 @@ class Exl3WorkerRuntime:
                     elif r.get("top_logprobs"):
                         top_lp = [(str(tok), int(tid), float(lp)) for tok, tid, lp in r["top_logprobs"]]
 
-                    batch.append(
-                        {
-                            "ev": "delta",
-                            "id": req_id,
-                            "text": text,
-                            "token_id": token_id,
-                            "logprob": lp_val,
-                            "top_logprobs": top_lp,
-                        }
-                    )
+                    if lp_val is None and not top_lp:
+                        fast_deltas.append((req_id, token_id, text))
+                    else:
+                        batch.append(
+                            {
+                                "ev": "delta",
+                                "id": req_id,
+                                "text": text,
+                                "token_id": token_id,
+                                "logprob": lp_val,
+                                "top_logprobs": top_lp,
+                            }
+                        )
                 if r.get("eos"):
                     acc = int(r.get("draft_accepted", 0))
                     tot = int(r.get("draft_total", 0))
@@ -707,6 +753,11 @@ class Exl3WorkerRuntime:
                         }
                     )
                     del self.jobs[req_id]
+        # Emit token deltas before terminal JSON events so FIFO socket order is preserved.
+        while fast_deltas:
+            chunk = fast_deltas[:65535]
+            del fast_deltas[:65535]
+            self.out_q.put(encode_delta_batch(chunk))
         if len(batch) == 1:
             self.emit(batch[0])
         elif batch:
@@ -786,7 +837,7 @@ def main() -> None:
     sock.connect(args.socket)
 
     cmd_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
-    out_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    out_q: queue.Queue[dict[str, Any] | bytes | None] = queue.Queue()
     ready_jobs_q: queue.Queue[dict[str, Any]] = queue.Queue()
     wake_ev = threading.Event()
 
@@ -811,7 +862,7 @@ def main() -> None:
                 ev = out_q.get()
                 if ev is None:
                     break
-                buf = bytearray(encode_frame(ev))
+                buf = bytearray(ev if isinstance(ev, (bytes, bytearray)) else encode_frame(ev))
                 done = False
                 while True:
                     try:
@@ -821,7 +872,7 @@ def main() -> None:
                     if nxt is None:
                         done = True
                         break
-                    buf.extend(encode_frame(nxt))
+                    buf.extend(nxt if isinstance(nxt, (bytes, bytearray)) else encode_frame(nxt))
                 sock.sendall(buf)
                 if done:
                     break

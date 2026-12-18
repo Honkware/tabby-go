@@ -24,7 +24,10 @@ import (
 //go:embed workers/exl3_worker.py
 var embeddedWorkerScript []byte
 
-const maxFrameBytes = 32 * 1024 * 1024
+const (
+	maxFrameBytes  = 32 * 1024 * 1024
+	binaryDeltaTag = 0x01
+)
 
 // TopLogprob mirrors one candidate tuple [token, token_id, logprob] from exl3_worker.py.
 type TopLogprob struct {
@@ -182,7 +185,10 @@ type workerClient struct {
 	cmd        *exec.Cmd
 	sockPath   string
 	conn       net.Conn
+	reader     *bufio.Reader
+	readBuf    []byte
 	sendMu     sync.Mutex
+	sendBuf    bytes.Buffer
 	subMu      sync.Mutex
 	subs       map[string]*subEntry
 	readyCh    chan WorkerEvent
@@ -539,6 +545,8 @@ func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir 
 		cmd:       cmd,
 		sockPath:  sockPath,
 		conn:      conn,
+		reader:    bufio.NewReaderSize(conn, 64*1024),
+		readBuf:   make([]byte, 0, 8192),
 		subs:      make(map[string]*subEntry),
 		readyCh:   make(chan WorkerEvent, 1),
 		exitErrCh: exitErrCh,
@@ -575,20 +583,23 @@ func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir 
 }
 
 func (wc *workerClient) sendJSON(payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	if len(raw) > maxFrameBytes {
-		return fmt.Errorf("frame exceeds %d bytes", maxFrameBytes)
-	}
-	buf := make([]byte, 4+len(raw))
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
-	copy(buf[4:], raw)
-
 	wc.sendMu.Lock()
 	defer wc.sendMu.Unlock()
-	_, err = wc.conn.Write(buf)
+
+	wc.sendBuf.Reset()
+	wc.sendBuf.Write([]byte{0, 0, 0, 0})
+	enc := json.NewEncoder(&wc.sendBuf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return err
+	}
+	b := wc.sendBuf.Bytes()
+	payloadLen := len(b) - 4
+	if payloadLen > maxFrameBytes {
+		return fmt.Errorf("frame exceeds %d bytes", maxFrameBytes)
+	}
+	binary.BigEndian.PutUint32(b[:4], uint32(payloadLen))
+	_, err := wc.conn.Write(b)
 	return err
 }
 
@@ -603,18 +614,31 @@ func (wc *workerClient) readLoop() {
 		close(wc.readyCh)
 	}()
 
-	header := make([]byte, 4)
+	src := io.Reader(wc.conn)
+	if wc.reader != nil {
+		src = wc.reader
+	}
+	var header [4]byte
 	for {
-		if _, err := io.ReadFull(wc.conn, header); err != nil {
+		if _, err := io.ReadFull(src, header[:]); err != nil {
 			return
 		}
-		size := int(binary.BigEndian.Uint32(header))
+		size := int(binary.BigEndian.Uint32(header[:]))
 		if size <= 0 || size > maxFrameBytes {
 			return
 		}
-		body := make([]byte, size)
-		if _, err := io.ReadFull(wc.conn, body); err != nil {
+		if cap(wc.readBuf) < size {
+			wc.readBuf = make([]byte, size)
+		}
+		body := wc.readBuf[:size]
+		if _, err := io.ReadFull(src, body); err != nil {
 			return
+		}
+		if body[0] == binaryDeltaTag {
+			if err := wc.dispatchBinaryDeltas(body[1:]); err != nil {
+				log.Printf("[worker-%d] invalid binary delta frame: %v", wc.index, err)
+			}
+			continue
 		}
 		var ev WorkerEvent
 		if err := json.Unmarshal(body, &ev); err != nil {
@@ -623,6 +647,37 @@ func (wc *workerClient) readLoop() {
 		}
 		wc.dispatchEvent(ev)
 	}
+}
+
+func (wc *workerClient) dispatchBinaryDeltas(payload []byte) error {
+	if len(payload) < 2 {
+		return errors.New("truncated binary delta count")
+	}
+	count := int(binary.BigEndian.Uint16(payload[:2]))
+	off := 2
+	for i := 0; i < count; i++ {
+		if off+10 > len(payload) {
+			return errors.New("truncated binary delta header")
+		}
+		idLen := int(binary.BigEndian.Uint16(payload[off : off+2]))
+		tokenID := int(int32(binary.BigEndian.Uint32(payload[off+2 : off+6])))
+		textLen := int(binary.BigEndian.Uint32(payload[off+6 : off+10]))
+		off += 10
+		if off+idLen+textLen > len(payload) {
+			return errors.New("truncated binary delta body")
+		}
+		id := string(payload[off : off+idLen])
+		off += idLen
+		text := string(payload[off : off+textLen])
+		off += textLen
+		wc.dispatchEvent(WorkerEvent{
+			Ev:      "delta",
+			ID:      id,
+			TokenID: tokenID,
+			Text:    text,
+		})
+	}
+	return nil
 }
 
 func (wc *workerClient) dispatchEvent(ev WorkerEvent) {
@@ -662,7 +717,7 @@ func (wc *workerClient) dispatchEvent(ev WorkerEvent) {
 
 func (wc *workerClient) subscribe(reqID string) chan WorkerEvent {
 	sub := &subEntry{
-		ch:   make(chan WorkerEvent, 64),
+		ch:   make(chan WorkerEvent, 256),
 		done: make(chan struct{}),
 	}
 	wc.subMu.Lock()

@@ -1,6 +1,7 @@
 package tabby
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -859,8 +861,18 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			pendingLP = nil
 			switch pev.Kind {
 			case EvTextDelta:
+				if lp == nil {
+					incRole := !sentRole
+					sentRole = true
+					return writeFastChatDeltaSSE(w, flusher, respID, loaded.ModelName, created, incRole, "content", pev.Text)
+				}
 				return writeDeltaChunk(map[string]any{"content": pev.Text}, lp)
 			case EvReasoningDelta:
+				if lp == nil {
+					incRole := !sentRole
+					sentRole = true
+					return writeFastChatDeltaSSE(w, flusher, respID, loaded.ModelName, created, incRole, "reasoning_content", pev.Text)
+				}
 				return writeDeltaChunk(map[string]any{"reasoning_content": pev.Text}, lp)
 			case EvToolStart:
 				return writeDeltaChunk(map[string]any{
@@ -1349,6 +1361,76 @@ func writeSSEJSON(w http.ResponseWriter, flusher http.Flusher, payload any) erro
 	}
 	flusher.Flush()
 	return nil
+}
+
+var sseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
+func writeFastChatDeltaSSE(w http.ResponseWriter, flusher http.Flusher, id, model string, created int64, includeRole bool, field, val string) error {
+	buf := sseBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer sseBufPool.Put(buf)
+
+	buf.WriteString(`data: {"id":`)
+	appendJSONString(buf, id)
+	buf.WriteString(`,"object":"chat.completion.chunk","created":`)
+	buf.Write(strconv.AppendInt(buf.AvailableBuffer(), created, 10))
+	buf.WriteString(`,"model":`)
+	appendJSONString(buf, model)
+	buf.WriteString(`,"choices":[{"index":0,"delta":{`)
+	if includeRole {
+		buf.WriteString(`"role":"assistant",`)
+	}
+	buf.WriteByte('"')
+	buf.WriteString(field)
+	buf.WriteString(`":`)
+	appendJSONString(buf, val)
+	buf.WriteString("}}]}\n\n")
+
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
+func appendJSONString(buf *bytes.Buffer, s string) {
+	buf.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x20 && b != '"' && b != '\\' {
+			continue
+		}
+		if start < i {
+			buf.WriteString(s[start:i])
+		}
+		switch b {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			const hex = "0123456789abcdef"
+			buf.WriteString(`\u00`)
+			buf.WriteByte(hex[b>>4])
+			buf.WriteByte(hex[b&0x0f])
+		}
+		start = i + 1
+	}
+	if start < len(s) {
+		buf.WriteString(s[start:])
+	}
+	buf.WriteByte('"')
 }
 
 func parseSinglePrompt(raw json.RawMessage) (string, error) {
