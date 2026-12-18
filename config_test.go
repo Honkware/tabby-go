@@ -204,3 +204,54 @@ func TestEffectivePythonDiscoveryAndHomeExpansion(t *testing.T) {
 		t.Fatalf("expected VIRTUAL_ENV fallback %q, got %q", pyA, got)
 	}
 }
+
+func TestStockTabbyAPIConfigCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	stockPath := filepath.Join(dir, "config.yml")
+	stockYAML := `
+network:
+  host: 127.0.0.1
+  port: 5000
+  disable_auth: true
+  allowed_origins: []
+  access_log: true
+  enable_metrics: true
+  enable_ui: false
+  sse_ping_interval: 15
+model:
+  model_dir: models
+  model_name: Qwen3-8B-exl3
+  max_seq_len: 32768
+  cache_size: 65536
+  cache_mode: FP16
+  chunk_size: 1024
+  max_batch_size: 32
+  reasoning: false
+  autosplit_reserve: [96]
+  output_chunking: true
+`
+	if err := os.WriteFile(stockPath, []byte(stockYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(CLIOverrides{ConfigPath: stockPath})
+	if err != nil {
+		t.Fatalf("load stock tabbyAPI config: %v", err)
+	}
+	if cfg.Model.MaxChunkSize != 1024 {
+		t.Fatalf("expected chunk_size 1024 mapped to MaxChunkSize, got %d", cfg.Model.MaxChunkSize)
+	}
+	if cfg.Model.EnableThinking == nil || *cfg.Model.EnableThinking {
+		t.Fatalf("expected reasoning:false mapped to EnableThinking=false, got %v", cfg.Model.EnableThinking)
+	}
+	if !cfg.Logging.LogRequests {
+		t.Fatal("expected access_log:true to enable Logging.LogRequests")
+	}
+	if cfg.Network.CORS {
+		t.Fatal("expected empty allowed_origins: [] to disable CORS")
+	}
+	plan := cfg.WorkerPlan(0, "", "", "", 1.0)
+	cacheMap := plan["cache"].(map[string]any)
+	if cacheMap["max_seq_len"] != 65536 {
+		t.Fatalf("expected cache_size 65536 in WorkerPlan cache.max_seq_len, got %v", cacheMap["max_seq_len"])
+	}
+}

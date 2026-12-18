@@ -32,11 +32,18 @@ type Config struct {
 
 // NetworkConfig defines HTTP listener and authentication toggles.
 type NetworkConfig struct {
-	Host        string   `yaml:"host"`
-	Port        int      `yaml:"port"`
-	DisableAuth bool     `yaml:"disable_auth"`
-	CORS        bool     `yaml:"cors"`
-	APIServers  []string `yaml:"api_servers"`
+	Host                 string   `yaml:"host"`
+	Port                 int      `yaml:"port"`
+	DisableAuth          bool     `yaml:"disable_auth"`
+	CORS                 bool     `yaml:"cors"`
+	APIServers           []string `yaml:"api_servers"`
+	AllowedOrigins       []string `yaml:"allowed_origins"`
+	DisableFetchRequests bool     `yaml:"disable_fetch_requests"`
+	SendTracebacks       bool     `yaml:"send_tracebacks"`
+	SSEPingInterval      int      `yaml:"sse_ping_interval"`
+	AccessLog            bool     `yaml:"access_log"`
+	EnableMetrics        *bool    `yaml:"enable_metrics"`
+	EnableUI             *bool    `yaml:"enable_ui"`
 }
 
 // LoggingConfig mirrors TabbyAPI diagnostic logging flags.
@@ -57,26 +64,41 @@ type ModelConfig struct {
 	GPUSplitAuto       bool           `yaml:"gpu_split_auto"`
 	GPUSplit           []float64      `yaml:"gpu_split"`
 	TensorParallel     bool           `yaml:"tensor_parallel"`
-	MaxBatchSize       int            `yaml:"max_batch_size"`
-	MaxChunkSize       int            `yaml:"max_chunk_size"`
-	SharedChunkSize    int            `yaml:"shared_chunk_size"`
-	PrefillCooldown    *int           `yaml:"prefill_cooldown"`
-	FastLaneFraction   float64        `yaml:"fast_lane_fraction"`
-	Replicas           int            `yaml:"replicas"`
-	Devices            []int          `yaml:"devices"`
-	CPUMoEBytes        int64          `yaml:"cpu_moe_bytes"`
-	QSAEnabled         bool           `yaml:"qsa_enabled"`
-	QSAHotTokens       int            `yaml:"qsa_hot_tokens"`
-	SWAFull            bool           `yaml:"swa_full"`
-	Warmup             bool           `yaml:"warmup"`
-	EnableThinking     *bool          `yaml:"enable_thinking"`
-	CanonicalizeTools  *bool          `yaml:"canonicalize_tools"`
-	SpeculativeMode    string         `yaml:"speculative_mode"`
-	PromptTemplate     string         `yaml:"prompt_template"`
-	UseAsDefault       []string       `yaml:"use_as_default"`
-	ExtraLoad          map[string]any `yaml:"extra_load"`
-	ExtraCache         map[string]any `yaml:"extra_cache"`
-	ExtraGenerator     map[string]any `yaml:"extra_generator"`
+	MaxBatchSize          int            `yaml:"max_batch_size"`
+	MaxChunkSize          int            `yaml:"max_chunk_size"`
+	ChunkSize             int            `yaml:"chunk_size"`
+	CacheSize             int            `yaml:"cache_size"`
+	SharedChunkSize       int            `yaml:"shared_chunk_size"`
+	PrefillCooldown       *int           `yaml:"prefill_cooldown"`
+	FastLaneFraction      float64        `yaml:"fast_lane_fraction"`
+	Replicas              int            `yaml:"replicas"`
+	Devices               []int          `yaml:"devices"`
+	CPUMoEBytes           int64          `yaml:"cpu_moe_bytes"`
+	QSAEnabled            bool           `yaml:"qsa_enabled"`
+	QSAHotTokens          int            `yaml:"qsa_hot_tokens"`
+	SWAFull               bool           `yaml:"swa_full"`
+	Warmup                bool           `yaml:"warmup"`
+	EnableThinking        *bool          `yaml:"enable_thinking"`
+	Reasoning             *bool          `yaml:"reasoning"`
+	CanonicalizeTools     *bool          `yaml:"canonicalize_tools"`
+	SpeculativeMode       string         `yaml:"speculative_mode"`
+	PromptTemplate        string         `yaml:"prompt_template"`
+	UseAsDefault          []string       `yaml:"use_as_default"`
+	InlineModelLoading    bool           `yaml:"inline_model_loading"`
+	UseDummyModels        bool           `yaml:"use_dummy_models"`
+	DummyModelNames       []string       `yaml:"dummy_model_names"`
+	Backend               string         `yaml:"backend"`
+	TensorParallelBackend string         `yaml:"tensor_parallel_backend"`
+	AutosplitReserve      []float64      `yaml:"autosplit_reserve"`
+	RopeScale             float64        `yaml:"rope_scale"`
+	RopeAlpha             *float64       `yaml:"rope_alpha"`
+	OutputChunking        *bool          `yaml:"output_chunking"`
+	Vision                bool           `yaml:"vision"`
+	UseGenerationConfig   bool           `yaml:"use_generation_config"`
+	VisionOffload         bool           `yaml:"vision_offload"`
+	ExtraLoad             map[string]any `yaml:"extra_load"`
+	ExtraCache            map[string]any `yaml:"extra_cache"`
+	ExtraGenerator        map[string]any `yaml:"extra_generator"`
 }
 
 // LoRAEntry describes a preloaded LoRA adapter entry from config.yml.
@@ -318,8 +340,20 @@ func (c *Config) NormalizeAndValidate() error {
 	if c.Model.MaxBatchSize <= 0 {
 		c.Model.MaxBatchSize = 8
 	}
+	if c.Model.ChunkSize > 0 && (c.Model.MaxChunkSize == 2048 || c.Model.MaxChunkSize <= 0) {
+		c.Model.MaxChunkSize = c.Model.ChunkSize
+	}
 	if c.Model.MaxChunkSize <= 0 {
 		c.Model.MaxChunkSize = 2048
+	}
+	if c.Model.EnableThinking == nil && c.Model.Reasoning != nil {
+		c.Model.EnableThinking = c.Model.Reasoning
+	}
+	if c.Network.AccessLog {
+		c.Logging.LogRequests = true
+	}
+	if c.Network.AllowedOrigins != nil {
+		c.Network.CORS = len(c.Network.AllowedOrigins) > 0
 	}
 	if c.Model.FastLaneFraction < 0 || c.Model.FastLaneFraction > 0.8 {
 		return fmt.Errorf("model.fast_lane_fraction must be between 0 and 0.8, got %v", c.Model.FastLaneFraction)
@@ -539,10 +573,14 @@ func (c *Config) ResolveLoRAPath(nameOrPath string) (string, error) {
 
 // WorkerPlan builds the JSON plan object consumed by workers/exl3_worker.py.
 func (c *Config) WorkerPlan(replicaIdx int, overrideSpec string, draftDir string, loraPath string, loraScale float64) map[string]any {
+	cacheSeq := c.Model.MaxSeqLen
+	if c.Model.CacheSize > cacheSeq {
+		cacheSeq = c.Model.CacheSize
+	}
 	cachePlan := map[string]any{
 		"k_bits":         c.Model.KBits,
 		"v_bits":         c.Model.VBits,
-		"max_seq_len":    c.Model.MaxSeqLen,
+		"max_seq_len":    cacheSeq,
 		"max_batch_size": c.Model.MaxBatchSize,
 		"swa_full":       c.Model.SWAFull,
 	}
