@@ -2,6 +2,7 @@ package tabby
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/binary"
@@ -73,7 +74,7 @@ type WorkerEvent struct {
 	HeadBits         int           `json:"head_bits,omitempty"`
 	SpeculativeMode  string        `json:"speculative_mode,omitempty"`
 	LoadSeconds      float64       `json:"load_s,omitempty"`
-	VRAMMiB          float64       `json:"vram_mib,omitempty"`
+	VRAMMiB          FlexFloat     `json:"vram_mib,omitempty"`
 	ActiveLoRA       *ActiveLoRA   `json:"active_lora,omitempty"`
 	Tokens           []int         `json:"tokens,omitempty"`
 	ActiveJobs       int           `json:"active_jobs,omitempty"`
@@ -86,11 +87,61 @@ type WorkerEvent struct {
 	CacheTokensMax   int           `json:"cache_tokens_max,omitempty"`
 }
 
+// FlexFloat accepts either a JSON number or an array of numbers summed into one float64.
+type FlexFloat float64
+
+// UnmarshalJSON decodes scalar or per-device array VRAM readings from exl3_worker.py.
+func (f *FlexFloat) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var arr []float64
+		if err := json.Unmarshal(trimmed, &arr); err != nil {
+			return err
+		}
+		var sum float64
+		for _, v := range arr {
+			sum += v
+		}
+		*f = FlexFloat(sum)
+		return nil
+	}
+	var v float64
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return err
+	}
+	*f = FlexFloat(v)
+	return nil
+}
+
 // ActiveLoRA describes the currently active adapter on the worker.
 type ActiveLoRA struct {
 	Name    string  `json:"name"`
 	Path    string  `json:"path"`
 	Scaling float64 `json:"scaling"`
+}
+
+// UnmarshalJSON accepts either an object descriptor or a bare adapter path string.
+func (a *ActiveLoRA) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var path string
+		if err := json.Unmarshal(trimmed, &path); err != nil {
+			return err
+		}
+		a.Path = path
+		a.Name = filepath.Base(path)
+		a.Scaling = 1.0
+		return nil
+	}
+	type rawActiveLoRA ActiveLoRA
+	return json.Unmarshal(trimmed, (*rawActiveLoRA)(a))
 }
 
 // LoadedModel captures metadata for the currently loaded model across replicas.
@@ -328,7 +379,7 @@ func (p *WorkerPool) LoadModel(ctx context.Context, opts LoadOptions) (*LoadedMo
 			continue
 		}
 		workers[res.idx] = res.worker
-		totalVRAM += res.ready.VRAMMiB
+		totalVRAM += float64(res.ready.VRAMMiB)
 		if res.idx == 0 || firstReady.ModelID == "" {
 			firstReady = res.ready
 		}

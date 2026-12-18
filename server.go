@@ -1059,7 +1059,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		if stats, err := s.pool.Stats(r.Context()); err == nil && len(stats) > 0 {
 			sumVRAM := 0.0
 			for _, st := range stats {
-				sumVRAM += st.VRAMMiB
+				sumVRAM += float64(st.VRAMMiB)
 			}
 			if sumVRAM > 0 {
 				vram = sumVRAM
