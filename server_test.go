@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -264,3 +265,48 @@ func TestEndToEndServerRoutesAuthAndCancellation(t *testing.T) {
 	}
 }
 
+func TestWorkerHotPathFramingAndFastSSE(t *testing.T) {
+	var ev WorkerEvent
+	if err := json.Unmarshal([]byte(`{"ev":"ready","vram_mib":[4096,2048.5],"active_lora":"/models/loras/my-lora"}`), &ev); err != nil {
+		t.Fatalf("unmarshal worker event array vram_mib: %v", err)
+	}
+	if float64(ev.VRAMMiB) != 6144.5 {
+		t.Fatalf("expected summed vram_mib 6144.5, got %v", ev.VRAMMiB)
+	}
+	if ev.ActiveLoRA == nil || ev.ActiveLoRA.Name != "my-lora" || ev.ActiveLoRA.Scaling != 1.0 {
+		t.Fatalf("unexpected decoded active_lora: %+v", ev.ActiveLoRA)
+	}
+
+	wc := &workerClient{
+		subs:    make(map[string]*subEntry),
+		readyCh: make(chan WorkerEvent, 1),
+	}
+	ch := wc.subscribe("req-9")
+	var frame bytes.Buffer
+	msg := "hello\n\"world\""
+	for _, field := range []any{uint16(1), uint16(len("req-9")), int32(42), uint32(len(msg))} {
+		if err := binary.Write(&frame, binary.BigEndian, field); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame.WriteString("req-9")
+	frame.WriteString(msg)
+
+	if err := wc.dispatchBinaryDeltas(frame.Bytes()); err != nil {
+		t.Fatalf("dispatchBinaryDeltas: %v", err)
+	}
+	got := <-ch
+	if got.Ev != "delta" || got.ID != "req-9" || got.TokenID != 42 || got.Text != msg {
+		t.Fatalf("unexpected binary delta event: %+v", got)
+	}
+
+	rec := httptest.NewRecorder()
+	if err := writeFastChatDeltaSSE(rec, rec, "id\"1", "Qwen3", 1700, true, "content", "a\tb\\c\"d\x01e"); err != nil {
+		t.Fatalf("writeFastChatDeltaSSE: %v", err)
+	}
+	line := strings.TrimPrefix(strings.TrimSpace(rec.Body.String()), "data: ")
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("fast SSE output invalid JSON (%q): %v", line, err)
+	}
+}
