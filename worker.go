@@ -406,9 +406,12 @@ func (p *WorkerPool) LoadModel(ctx context.Context, opts LoadOptions) (*LoadedMo
 	}
 	if modelDisplay == "" {
 		modelDisplay = firstReady.ModelID
-	} else if info, statErr := os.Stat(modelDisplay); statErr == nil && info.IsDir() {
-		if abs, absErr := filepath.Abs(modelDisplay); absErr == nil && abs == modelDir {
-			modelDisplay = filepath.Base(modelDir)
+	} else {
+		expandedDisplay := expandHome(modelDisplay)
+		if info, statErr := os.Stat(expandedDisplay); statErr == nil && info.IsDir() {
+			if abs, absErr := filepath.Abs(expandedDisplay); absErr == nil && abs == modelDir {
+				modelDisplay = filepath.Base(modelDir)
+			}
 		}
 	}
 

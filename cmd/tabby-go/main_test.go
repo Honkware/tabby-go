@@ -196,4 +196,35 @@ func TestCLIStartupModes(t *testing.T) {
 
 		stopCLIAndCheckExit(t, cmd, out)
 	})
+
+	t.Run("tilde_model_basename", func(t *testing.T) {
+		t.Setenv("HOME", tmp)
+		port := reserveFreePort(t)
+		cmd, out := startCLIAndWaitHealth(
+			t, binPath, port,
+			"--python", "python3",
+			"--worker-path", mockWorker,
+			"--model", "~/models/Qwen3-8B-exl3",
+			"--port", fmt.Sprintf("%d", port),
+		)
+
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/v1/model", port))
+		if err != nil {
+			stopCLIAndCheckExit(t, cmd, out)
+			t.Fatalf("GET /v1/model: %v", err)
+		}
+		var modelMeta map[string]any
+		decErr := json.NewDecoder(resp.Body).Decode(&modelMeta)
+		closeErr := resp.Body.Close()
+		if decErr != nil || closeErr != nil {
+			stopCLIAndCheckExit(t, cmd, out)
+			t.Fatalf("decode /v1/model: dec=%v close=%v", decErr, closeErr)
+		}
+		if modelMeta["id"] != "Qwen3-8B-exl3" {
+			stopCLIAndCheckExit(t, cmd, out)
+			t.Fatalf("expected clean basename id for ~/ model path, got %+v", modelMeta["id"])
+		}
+
+		stopCLIAndCheckExit(t, cmd, out)
+	})
 }
