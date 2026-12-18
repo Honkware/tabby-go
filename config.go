@@ -56,6 +56,8 @@ type ModelConfig struct {
 	TensorParallel     bool           `yaml:"tensor_parallel"`
 	MaxBatchSize       int            `yaml:"max_batch_size"`
 	MaxChunkSize       int            `yaml:"max_chunk_size"`
+	SharedChunkSize    int            `yaml:"shared_chunk_size"`
+	PrefillCooldown    *int           `yaml:"prefill_cooldown"`
 	FastLaneFraction   float64        `yaml:"fast_lane_fraction"`
 	Replicas           int            `yaml:"replicas"`
 	Devices            []int          `yaml:"devices"`
@@ -476,16 +478,25 @@ func (c *Config) WorkerPlan(replicaIdx int, overrideSpec string, draftDir string
 		qsaPlan["hot_tokens"] = c.Model.QSAHotTokens
 	}
 
+	prefillCooldown := 0
+	if c.Model.PrefillCooldown != nil && *c.Model.PrefillCooldown >= 0 {
+		prefillCooldown = *c.Model.PrefillCooldown
+	}
+
 	plan := map[string]any{
-		"cache":           cachePlan,
-		"qsa":             qsaPlan,
-		"speculative":     specPlan,
-		"tensor_parallel": c.Model.TensorParallel,
-		"max_chunk_size":  c.Model.MaxChunkSize,
-		"warmup":          c.Model.Warmup,
-		"extra_load":      nonNilMap(c.Model.ExtraLoad),
-		"extra_cache":     nonNilMap(c.Model.ExtraCache),
-		"extra_generator": nonNilMap(c.Model.ExtraGenerator),
+		"cache":            cachePlan,
+		"qsa":              qsaPlan,
+		"speculative":      specPlan,
+		"tensor_parallel":  c.Model.TensorParallel,
+		"max_chunk_size":   c.Model.MaxChunkSize,
+		"prefill_cooldown": prefillCooldown,
+		"warmup":           c.Model.Warmup,
+		"extra_load":       nonNilMap(c.Model.ExtraLoad),
+		"extra_cache":      nonNilMap(c.Model.ExtraCache),
+		"extra_generator":  nonNilMap(c.Model.ExtraGenerator),
+	}
+	if c.Model.SharedChunkSize > 0 {
+		plan["shared_chunk_size"] = c.Model.SharedChunkSize
 	}
 	if len(c.Model.GPUSplit) > 0 {
 		plan["gpu_split"] = c.Model.GPUSplit

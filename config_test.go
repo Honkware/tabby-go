@@ -107,4 +107,20 @@ func TestResolveModelDirAndWorkerPlan(t *testing.T) {
 	if plan["cpu_moe_bytes"] != int64(1024) {
 		t.Fatalf("unexpected worker plan cpu_moe_bytes: %+v", plan)
 	}
+	if plan["prefill_cooldown"] != 0 {
+		t.Fatalf("expected default prefill_cooldown 0, got %+v", plan["prefill_cooldown"])
+	}
+
+	ymlPath := filepath.Join(dir, "prefill.yml")
+	if err := os.WriteFile(ymlPath, []byte("model:\n  shared_chunk_size: 1024\n  prefill_cooldown: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := LoadConfig(CLIOverrides{ConfigPath: ymlPath})
+	if err != nil {
+		t.Fatalf("LoadConfig prefill overrides: %v", err)
+	}
+	p2 := parsed.WorkerPlan(0, "", "", "", 1.0)
+	if p2["shared_chunk_size"] != 1024 || p2["prefill_cooldown"] != 2 {
+		t.Fatalf("expected shared_chunk_size=1024 and prefill_cooldown=2, got %+v", p2)
+	}
 }

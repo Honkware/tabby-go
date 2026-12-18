@@ -366,8 +366,14 @@ class Exl3WorkerRuntime:
                 "tokenizer": self.tokenizer,
                 "max_batch_size": max(16, int(cache_cfg.get("max_batch_size", 16))),
                 "max_chunk_size": self.max_chunk_size,
+                "prefill_cooldown": max(0, int(plan.get("prefill_cooldown", 0))),
             }
         )
+        raw_shared = int(plan.get("shared_chunk_size") or 0)
+        if raw_shared > 0:
+            max_chunk = max(256, self.max_chunk_size)
+            aligned_shared = max(256, min(max_chunk, ((raw_shared + 255) // 256) * 256))
+            gen_kwargs["shared_chunk_size"] = aligned_shared
         if self.draft_model is not None:
             gen_kwargs["draft_model"] = self.draft_model
         if self.spec_mode == "ngram":
