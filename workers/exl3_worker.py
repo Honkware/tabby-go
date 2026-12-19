@@ -248,6 +248,9 @@ class Exl3WorkerRuntime:
         plan = cmd.get("plan", {})
         self.plan = plan
 
+        # Default CUDA device numbering to PCI bus order to match nvidia-smi and llama.cpp.
+        os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+
         # TP + draft/DFlash requires disabling cudaMallocAsync before CUDA initialization.
         spec = plan.get("speculative", {})
         spec_mode = spec.get("mode", "none")
@@ -316,18 +319,24 @@ class Exl3WorkerRuntime:
 
         self.draft_model = None
         self.spec_mode = "none"
+        draft_load_kwargs: dict[str, Any] = {"progressbar": False}
+        if spec.get("gpu_split"):
+            draft_load_kwargs["use_per_device"] = spec["gpu_split"]
         if spec_mode == "mtp" and has_mtp:
             self.draft_model = Model.from_config(config, component="mtp")
-            self.draft_model.load(progressbar=False)
+            draft_target = getattr(self.draft_model, "load_gen", self.draft_model.load)
+            self.draft_model.load(**filter_kwargs(draft_target, draft_load_kwargs, "DraftModel.load"))
             self.spec_mode = "mtp"
         elif spec_mode == "dspark" and has_dspark:
             self.draft_model = Model.from_config(config, component="dspark")
-            self.draft_model.load(progressbar=False)
+            draft_target = getattr(self.draft_model, "load_gen", self.draft_model.load)
+            self.draft_model.load(**filter_kwargs(draft_target, draft_load_kwargs, "DraftModel.load"))
             self.spec_mode = "dspark"
         elif spec_mode == "draft" and spec.get("dir"):
             dcfg = Config.from_directory(str(spec["dir"]))
             self.draft_model = Model.from_config(dcfg)
-            self.draft_model.load(progressbar=False)
+            draft_target = getattr(self.draft_model, "load_gen", self.draft_model.load)
+            self.draft_model.load(**filter_kwargs(draft_target, draft_load_kwargs, "DraftModel.load"))
             self.spec_mode = "draft"
         elif spec_mode == "ngram":
             self.spec_mode = "ngram"

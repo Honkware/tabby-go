@@ -48,7 +48,10 @@ lora:
 
 draft_model:
   draft_model_dir: models
+  # draft_mode: model
   # draft_model_name: ""
+  # GPU indices follow PCI_BUS_ID order by default unless CUDA_DEVICE_ORDER is set.
+  # draft_gpu_split: [0, 0, 8]
 
 developer:
   # python: /path/to/venv/bin/python

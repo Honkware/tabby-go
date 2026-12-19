@@ -255,3 +255,104 @@ model:
 		t.Fatalf("expected cache_size 65536 in WorkerPlan cache.max_seq_len, got %v", cacheMap["max_seq_len"])
 	}
 }
+
+func TestDraftGPUPlacementAndEnvOrdering(t *testing.T) {
+	dir := t.TempDir()
+	draftBase := filepath.Join(dir, "drafts")
+	draftModel := filepath.Join(draftBase, "org--Drafter-EXL3")
+	if err := os.MkdirAll(draftModel, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(draftModel, "config.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ymlPath := filepath.Join(dir, "draft.yml")
+	yml := `
+model:
+  model_dir: ` + filepath.Join(dir, "models") + `
+  gpu_split: [24, 0, 24]
+draft_model:
+  draft_mode: model
+  draft_model_dir: ` + draftBase + `
+  draft_model_name: org/Drafter-EXL3
+  draft_gpu_split: [0, 8, 0]
+`
+	if err := os.WriteFile(ymlPath, []byte(yml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(CLIOverrides{ConfigPath: ymlPath})
+	if err != nil {
+		t.Fatalf("LoadConfig draft config: %v", err)
+	}
+	if cfg.Model.SpeculativeMode != "draft" {
+		t.Fatalf("expected draft_mode=model with draft_model_name to map to speculative_mode=draft, got %q", cfg.Model.SpeculativeMode)
+	}
+	resolved, err := cfg.ResolveDraftModelDir("org/Drafter-EXL3")
+	if err != nil {
+		t.Fatalf("ResolveDraftModelDir: %v", err)
+	}
+	if filepath.Base(resolved) != "org--Drafter-EXL3" {
+		t.Fatalf("unexpected resolved draft dir %q", resolved)
+	}
+	plan := cfg.WorkerPlan(0, "", resolved, "", 1.0)
+	spec := plan["speculative"].(map[string]any)
+	split, ok := spec["gpu_split"].([]float64)
+	if !ok || len(split) != 3 || split[0] != 0 || split[1] != 8 || split[2] != 0 {
+		t.Fatalf("expected speculative.gpu_split [0 8 0], got %+v", spec["gpu_split"])
+	}
+
+	badPath := filepath.Join(dir, "bad_split.yml")
+	if err := os.WriteFile(badPath, []byte("draft_model:\n  draft_gpu_split: [0, -2]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(CLIOverrides{ConfigPath: badPath}); err == nil || !strings.Contains(err.Error(), "draft_gpu_split") {
+		t.Fatalf("expected negative draft_gpu_split rejection, got %v", err)
+	}
+
+	badModelSplit := filepath.Join(dir, "bad_model_split.yml")
+	if err := os.WriteFile(badModelSplit, []byte("model:\n  gpu_split: [-1, 16]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(CLIOverrides{ConfigPath: badModelSplit}); err == nil || !strings.Contains(err.Error(), "gpu_split") {
+		t.Fatalf("expected negative model.gpu_split rejection, got %v", err)
+	}
+
+	envMap := func(env []string) (map[string]string, map[string]int) {
+		vals := make(map[string]string, len(env))
+		counts := make(map[string]int, len(env))
+		for _, kv := range env {
+			k, v, ok := strings.Cut(kv, "=")
+			if ok {
+				vals[k] = v
+				counts[k]++
+			}
+		}
+		return vals, counts
+	}
+
+	// Default PCI_BUS_ID and preserve user UUID CUDA_VISIBLE_DEVICES when gpu_split is set.
+	env1 := buildWorkerEnv([]string{"PATH=/usr/bin", "CUDA_VISIBLE_DEVICES=GPU-abc,GPU-def"}, cfg, 0)
+	v1, c1 := envMap(env1)
+	if v1["CUDA_DEVICE_ORDER"] != "PCI_BUS_ID" {
+		t.Fatalf("expected default CUDA_DEVICE_ORDER=PCI_BUS_ID, got %q", v1["CUDA_DEVICE_ORDER"])
+	}
+	if v1["CUDA_VISIBLE_DEVICES"] != "GPU-abc,GPU-def" || c1["CUDA_VISIBLE_DEVICES"] != 1 {
+		t.Fatalf("expected UUID CUDA_VISIBLE_DEVICES preserved, got %q (count=%d)", v1["CUDA_VISIBLE_DEVICES"], c1["CUDA_VISIBLE_DEVICES"])
+	}
+	if v1["PYTHONUNBUFFERED"] != "1" {
+		t.Fatalf("expected PYTHONUNBUFFERED=1, got %q", v1["PYTHONUNBUFFERED"])
+	}
+
+	// Respect explicit user CUDA_DEVICE_ORDER and replace CUDA_VISIBLE_DEVICES without duplicates.
+	pinCfg := DefaultConfig()
+	pinCfg.Model.Devices = []int{2}
+	env2 := buildWorkerEnv([]string{"CUDA_DEVICE_ORDER=FASTEST_FIRST", "CUDA_VISIBLE_DEVICES=0,1"}, pinCfg, 0)
+	v2, c2 := envMap(env2)
+	if v2["CUDA_DEVICE_ORDER"] != "FASTEST_FIRST" || c2["CUDA_DEVICE_ORDER"] != 1 {
+		t.Fatalf("expected explicit CUDA_DEVICE_ORDER preserved, got %q (count=%d)", v2["CUDA_DEVICE_ORDER"], c2["CUDA_DEVICE_ORDER"])
+	}
+	if v2["CUDA_VISIBLE_DEVICES"] != "2" || c2["CUDA_VISIBLE_DEVICES"] != 1 {
+		t.Fatalf("expected CUDA_VISIBLE_DEVICES=2 with count 1, got %q (count=%d)", v2["CUDA_VISIBLE_DEVICES"], c2["CUDA_VISIBLE_DEVICES"])
+	}
+}

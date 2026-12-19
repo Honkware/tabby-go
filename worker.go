@@ -282,6 +282,8 @@ type LoadOptions struct {
 	CacheMode       string
 	SpeculativeMode string
 	DraftModelName  string
+	GPUSplit        []float64
+	DraftGPUSplit   []float64
 	LoRAPath        string
 	LoRAScaling     float64
 	ExtraLoad       map[string]any
@@ -316,6 +318,12 @@ func (p *WorkerPool) LoadModel(ctx context.Context, opts LoadOptions) (*LoadedMo
 	if len(opts.ExtraGenerator) > 0 {
 		effCfg.Model.ExtraGenerator = opts.ExtraGenerator
 	}
+	if len(opts.GPUSplit) > 0 {
+		effCfg.Model.GPUSplit = opts.GPUSplit
+	}
+	if len(opts.DraftGPUSplit) > 0 {
+		effCfg.DraftModel.DraftGPUSplit = opts.DraftGPUSplit
+	}
 	if err := effCfg.NormalizeAndValidate(); err != nil {
 		return nil, err
 	}
@@ -331,7 +339,7 @@ func (p *WorkerPool) LoadModel(ctx context.Context, opts LoadOptions) (*LoadedMo
 		draftName = effCfg.DraftModel.DraftModelName
 	}
 	if draftName != "" {
-		draftDir, err = effCfg.ResolveModelDir(draftName)
+		draftDir, err = effCfg.ResolveDraftModelDir(draftName)
 		if err != nil {
 			return nil, fmt.Errorf("resolve draft model: %w", err)
 		}
@@ -464,6 +472,39 @@ func (p *WorkerPool) UnloadModel() error {
 	return firstErr
 }
 
+func buildWorkerEnv(base []string, cfg Config, replicaIdx int) []string {
+	env := make([]string, 0, len(base)+3)
+	hasOrder := false
+	hasUnbuf := false
+	devs := cfg.ReplicaDevices(replicaIdx)
+	overrideVisible := len(devs) > 0 && !cfg.Model.TensorParallel && len(cfg.Model.GPUSplit) == 0
+
+	for _, entry := range base {
+		if strings.HasPrefix(entry, "CUDA_DEVICE_ORDER=") {
+			hasOrder = true
+		} else if strings.HasPrefix(entry, "PYTHONUNBUFFERED=") {
+			hasUnbuf = true
+		} else if overrideVisible && strings.HasPrefix(entry, "CUDA_VISIBLE_DEVICES=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	if !hasUnbuf {
+		env = append(env, "PYTHONUNBUFFERED=1")
+	}
+	if !hasOrder {
+		env = append(env, "CUDA_DEVICE_ORDER=PCI_BUS_ID")
+	}
+	if overrideVisible {
+		parts := make([]string, len(devs))
+		for i, d := range devs {
+			parts[i] = fmt.Sprintf("%d", d)
+		}
+		env = append(env, "CUDA_VISIBLE_DEVICES="+strings.Join(parts, ","))
+	}
+	return env
+}
+
 func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir string, plan map[string]any) (*workerClient, WorkerEvent, error) {
 	sockFile, err := os.CreateTemp("", fmt.Sprintf("tabby-go-r%d-*.sock", replicaIdx))
 	if err != nil {
@@ -484,14 +525,7 @@ func (p *WorkerPool) spawnAndLoad(ctx context.Context, replicaIdx int, modelDir 
 	}
 	pyBin := p.cfg.EffectivePython()
 	cmd := exec.Command(pyBin, args...)
-	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
-	if devs := p.cfg.ReplicaDevices(replicaIdx); len(devs) > 0 && !p.cfg.Model.TensorParallel && len(p.cfg.Model.GPUSplit) == 0 {
-		parts := make([]string, len(devs))
-		for i, d := range devs {
-			parts[i] = fmt.Sprintf("%d", d)
-		}
-		cmd.Env = append(cmd.Env, "CUDA_VISIBLE_DEVICES="+strings.Join(parts, ","))
-	}
+	cmd.Env = buildWorkerEnv(os.Environ(), p.cfg, replicaIdx)
 
 	stderr, err := cmd.StderrPipe()
 	if err != nil {

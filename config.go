@@ -115,8 +115,10 @@ type LoRAConfig struct {
 
 // DraftModelConfig configures optional speculative draft model loading.
 type DraftModelConfig struct {
-	DraftModelDir  string `yaml:"draft_model_dir"`
-	DraftModelName string `yaml:"draft_model_name"`
+	DraftMode      string    `yaml:"draft_mode"`
+	DraftModelDir  string    `yaml:"draft_model_dir"`
+	DraftModelName string    `yaml:"draft_model_name"`
+	DraftGPUSplit  []float64 `yaml:"draft_gpu_split"`
 }
 
 // EmbeddingsConfig holds reserved TabbyAPI embeddings keys for config parity.
@@ -361,6 +363,28 @@ func (c *Config) NormalizeAndValidate() error {
 	if c.Model.Replicas <= 0 {
 		c.Model.Replicas = 1
 	}
+	for i, gb := range c.Model.GPUSplit {
+		if gb < 0 {
+			return fmt.Errorf("model.gpu_split[%d] must be >= 0, got %v", i, gb)
+		}
+	}
+	for i, gb := range c.DraftModel.DraftGPUSplit {
+		if gb < 0 {
+			return fmt.Errorf("draft_model.draft_gpu_split[%d] must be >= 0, got %v", i, gb)
+		}
+	}
+	if c.Model.SpeculativeMode == "" || c.Model.SpeculativeMode == "none" {
+		switch strings.ToLower(strings.TrimSpace(c.DraftModel.DraftMode)) {
+		case "disabled":
+			c.Model.SpeculativeMode = "none"
+		case "model":
+			if c.DraftModel.DraftModelName != "" {
+				c.Model.SpeculativeMode = "draft"
+			}
+		case "mtp", "ngram", "dspark":
+			c.Model.SpeculativeMode = strings.ToLower(strings.TrimSpace(c.DraftModel.DraftMode))
+		}
+	}
 	if c.Model.KBits == 0 && c.Model.VBits == 0 {
 		kb, vb, err := parseCacheMode(c.Model.CacheMode)
 		if err != nil {
@@ -533,6 +557,31 @@ func (c *Config) ResolveModelDir(nameOrPath string) (string, error) {
 	return "", fmt.Errorf("model %q not found as directory or inside model_dir %q", nameOrPath, baseDir)
 }
 
+// ResolveDraftModelDir resolves a draft model directory from an explicit path,
+// draft_model.draft_model_dir, or falls back to ResolveModelDir.
+func (c *Config) ResolveDraftModelDir(nameOrPath string) (string, error) {
+	if strings.TrimSpace(nameOrPath) == "" {
+		return "", errors.New("empty draft model name or path")
+	}
+	expandedInput := expandHome(nameOrPath)
+	if info, err := os.Stat(expandedInput); err == nil && info.IsDir() {
+		return filepath.Abs(expandedInput)
+	}
+	if strings.TrimSpace(c.DraftModel.DraftModelDir) != "" {
+		baseDir := expandHome(c.DraftModel.DraftModelDir)
+		for _, cand := range []string{
+			filepath.Join(baseDir, nameOrPath),
+			filepath.Join(baseDir, strings.ReplaceAll(nameOrPath, "/", "--")),
+			filepath.Join(baseDir, strings.ReplaceAll(nameOrPath, "/", "_")),
+		} {
+			if info, err := os.Stat(cand); err == nil && info.IsDir() {
+				return filepath.Abs(cand)
+			}
+		}
+	}
+	return c.ResolveModelDir(nameOrPath)
+}
+
 func findHFCacheSnapshot(repoID string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -597,6 +646,9 @@ func (c *Config) WorkerPlan(replicaIdx int, overrideSpec string, draftDir string
 		if specMode == "" || specMode == "none" {
 			specPlan["mode"] = "draft"
 		}
+	}
+	if len(c.DraftModel.DraftGPUSplit) > 0 {
+		specPlan["gpu_split"] = c.DraftModel.DraftGPUSplit
 	}
 
 	qsaPlan := map[string]any{

@@ -1125,6 +1125,8 @@ func (s *Server) handleLoadModel(w http.ResponseWriter, r *http.Request) {
 		CacheMode       string         `json:"cache_mode"`
 		SpeculativeMode string         `json:"speculative_mode"`
 		DraftModelName  string         `json:"draft_model_name"`
+		GPUSplit        []float64      `json:"gpu_split"`
+		DraftGPUSplit   []float64      `json:"draft_gpu_split"`
 		LoRAPath        string         `json:"lora_path"`
 		LoRAScaling     float64        `json:"lora_scaling"`
 		ExtraLoad       map[string]any `json:"extra_load"`
@@ -1149,6 +1151,8 @@ func (s *Server) handleLoadModel(w http.ResponseWriter, r *http.Request) {
 		CacheMode:       body.CacheMode,
 		SpeculativeMode: body.SpeculativeMode,
 		DraftModelName:  body.DraftModelName,
+		GPUSplit:        body.GPUSplit,
+		DraftGPUSplit:   body.DraftGPUSplit,
 		LoRAPath:        body.LoRAPath,
 		LoRAScaling:     body.LoRAScaling,
 		ExtraLoad:       body.ExtraLoad,

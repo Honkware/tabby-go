@@ -20,7 +20,7 @@
 
 ## About
 
-tabby-go is an alternative Go frontend for [TabbyAPI](https://github.com/theroyallab/tabbyAPI) that moves HTTP handling, SSE streaming, chat template rendering, and admission scheduling out of Python so the [ExLlamaV3](https://github.com/turboderp-org/exllamav3) worker stays dedicated to GPU batch execution.
+tabby-go is a drop-in Go replacement for [TabbyAPI](https://github.com/theroyallab/tabbyAPI) that runs [ExLlamaV3](https://github.com/turboderp-org/exllamav3) directly through a thin embedded Python worker, moving HTTP handling, SSE streaming, chat template rendering, and admission scheduling out of Python so the worker stays dedicated to GPU batch execution.
 
 - Cuts high-concurrency TTFT and scheduling overhead by offloading HTTP/SSE framing, [hfjinja](https://github.com/Honkware/hfjinja) prompt rendering, 7-family incremental tool/thinking parsing, and `O(W)` loop detection into Go, streaming token deltas over buffered Unix sockets with compact binary frames.
 - Eliminates idle decode stalls under load via zero-cooldown prefill admission (`prefill_cooldown: 0` with configurable `shared_chunk_size`), FIFO wait queues with a bounded-aging fast lane for short requests, KV headroom tracking, immediate client-disconnect cancellation, and `--replicas` prefix-sticky data parallelism.
