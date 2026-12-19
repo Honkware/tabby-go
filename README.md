@@ -28,7 +28,13 @@ tabby-go is a drop-in Go replacement for [TabbyAPI](https://github.com/theroyall
 
 ## Getting Started
 
-Install or build from source with Go 1.23+:
+Download a prebuilt static binary from [Releases](https://github.com/Honkware/tabby-go/releases/latest) (no Go required). On Linux x86_64:
+
+```sh
+curl -fsSL https://github.com/Honkware/tabby-go/releases/latest/download/tabby-go-linux-amd64 -o tabby-go && chmod +x tabby-go
+```
+
+Or install from source with [Go 1.23+](https://go.dev/dl/):
 
 ```sh
 go install github.com/Honkware/tabby-go/cmd/tabby-go@latest

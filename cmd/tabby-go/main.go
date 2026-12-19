@@ -15,6 +15,8 @@ import (
 	tabby "github.com/Honkware/tabby-go"
 )
 
+var version = "dev"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "tabby-go: %v\n", err)
@@ -39,9 +41,14 @@ func run(args []string) error {
 	maxSeqLen := fs.Int("max-seq-len", 0, "override model.max_seq_len")
 	maxBatch := fs.Int("max-batch-size", 0, "override model.max_batch_size")
 	disableAuth := fs.Bool("disable-auth", false, "disable API and admin key authentication")
+	showVersion := fs.Bool("version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *showVersion {
+		fmt.Println(version)
+		return nil
 	}
 	if fs.NArg() > 0 && *model == "" {
 		*model = fs.Arg(0)

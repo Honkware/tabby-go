@@ -227,4 +227,10 @@ func TestCLIStartupModes(t *testing.T) {
 
 		stopCLIAndCheckExit(t, cmd, out)
 	})
+
+	t.Run("version_flag", func(t *testing.T) {
+		if err := run([]string{"--version"}); err != nil {
+			t.Fatalf("run --version: %v", err)
+		}
+	})
 }
